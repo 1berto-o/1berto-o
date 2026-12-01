@@ -32,6 +32,7 @@ jobs:
 
       - name: Generate activity, stats, and languages SVGs
         env:
+          # Prefer a user PAT so /user and GraphQL match the profile owner.
           GITHUB_TOKEN: ${{ secrets.SNAKE_TOKEN || secrets.GITHUB_TOKEN }}
           GITHUB_USER: ${{ github.repository_owner }}
         run: node .github/scripts/generate-profile-cards.mjs
@@ -58,7 +59,23 @@ jobs:
             fi
           done
 
-          api_total=$(
+          # activity.svg must include the current UTC month label (e.g. Dec)
+          current_label="$(node -e 'console.log(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][new Date().getUTCMonth()])')"
+          labels="$(grep -oE '>(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)<' assets/activity.svg | tr -d '<>')"
+          echo "Month labels in activity.svg:"
+          echo "$labels"
+          last_label="$(echo "$labels" | tail -n1)"
+          if [[ "$last_label" != "$current_label" ]]; then
+            echo "::error::activity.svg last month is '$last_label' but current UTC month is '$current_label'"
+            exit 1
+          fi
+          label_count="$(echo "$labels" | grep -c . || true)"
+          if [[ "$label_count" -ne 12 ]]; then
+            echo "::error::Expected 12 month labels, found $label_count"
+            exit 1
+          fi
+
+          api_contrib_total=$(
             gh api graphql -f query='
               query($login:String!){
                 user(login:$login){
@@ -70,21 +87,66 @@ jobs:
               --jq '.data.user.contributionsCollection.contributionCalendar.totalContributions'
           )
 
+          # Sum commits for the current UTC month via the same source as the generator
+          read -r api_month_from api_month_to < <(node -e '
+            const now = new Date();
+            const y = now.getUTCFullYear();
+            const m = now.getUTCMonth();
+            const from = new Date(Date.UTC(y, m, 1, 0, 0, 0)).toISOString().replace(/\.\d{3}Z$/, "Z");
+            const to = new Date(Date.UTC(y, m + 1, 0, 23, 59, 59)).toISOString().replace(/\.\d{3}Z$/, "Z");
+            console.log(from, to);
+          ')
+
+          api_month_commits=$(
+            gh api graphql -f query='
+              query($login:String!,$from:DateTime!,$to:DateTime!){
+                user(login:$login){
+                  contributionsCollection(from:$from, to:$to){
+                    totalCommitContributions
+                  }
+                }
+              }' -f login="$GITHUB_USER" -f from="$api_month_from" -f to="$api_month_to" \
+              --jq '.data.user.contributionsCollection.totalCommitContributions'
+          )
+
           card_total=$(grep -oE '>[0-9]+</text>' assets/stats.svg | head -n1 | tr -dc '0-9')
-          activity_total=$(grep -oE '[0-9]+ contributions total' assets/activity.svg | head -n1 | tr -dc '0-9')
+          activity_total=$(grep -oE '[0-9]+ commits total' assets/activity.svg | head -n1 | tr -dc '0-9')
 
-          echo "GraphQL total=$api_total stats.svg=$card_total activity.svg=$activity_total"
+          # Value printed above the last (current) month bar, if any commits
+          current_bar_value="$(
+            python3 - <<'PY'
+          import re
+          svg = open("assets/activity.svg", encoding="utf-8").read()
+          # last month label block: optional count text then label
+          labels = list(re.finditer(r">(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)<", svg))
+          if not labels:
+              print("")
+              raise SystemExit
+          last = labels[-1]
+          chunk = svg[max(0, last.start() - 220) : last.start()]
+          nums = re.findall(r'text-anchor="middle">(\d+)</text>', chunk)
+          print(nums[-1] if nums else "0")
+          PY
+          )"
 
-          if [[ -z "$api_total" || "$api_total" -le 0 ]]; then
-            echo "::error::GraphQL returned invalid total"
+          echo "GraphQL contributions=$api_contrib_total stats.svg=$card_total"
+          echo "activity.svg commits total=$activity_total"
+          echo "current UTC month commits: API=$api_month_commits SVG_bar=$current_bar_value"
+
+          if [[ -z "$api_contrib_total" || "$api_contrib_total" -le 0 ]]; then
+            echo "::error::GraphQL returned invalid contribution total"
             exit 1
           fi
-          if [[ "$card_total" != "$api_total" ]]; then
-            echo "::error::stats.svg total ($card_total) != GraphQL ($api_total)"
+          if [[ "$card_total" != "$api_contrib_total" ]]; then
+            echo "::error::stats.svg total ($card_total) != GraphQL contributions ($api_contrib_total)"
             exit 1
           fi
-          if [[ "$activity_total" != "$api_total" ]]; then
-            echo "::error::activity.svg total ($activity_total) != GraphQL ($api_total)"
+          if [[ -z "$activity_total" ]]; then
+            echo "::error::activity.svg missing commits total"
+            exit 1
+          fi
+          if [[ "$current_bar_value" != "$api_month_commits" ]]; then
+            echo "::error::Current month bar ($current_bar_value) != API commits ($api_month_commits)"
             exit 1
           fi
 

@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 /**
  * Regenerates assets/{activity,stats,languages}.svg from the GitHub API.
- * Source of truth: GraphQL contributionCalendar + REST repo languages.
+ *
+ * activity.svg  → monthly commit counts (last 12 calendar months through today UTC)
+ * stats.svg     → contribution calendar total + public repos + followers
+ * languages.svg → language bytes across owned public non-fork repos
  */
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -47,39 +50,87 @@ const escapeXml = (s) =>
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
 
-const MONTH_LABELS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const MONTH_LABELS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
 
-async function fetchContributionMonths() {
+/** First day of the month that is `monthsAgo` months before `year-month` (1-based month). */
+function shiftMonth(year, month /* 1-12 */, monthsAgo) {
+  const idx = year * 12 + (month - 1) - monthsAgo;
+  const y = Math.floor(idx / 12);
+  const m = (idx % 12) + 1;
+  return { year: y, month: m };
+}
+
+function monthBoundsUTC(year, month /* 1-12 */) {
+  const from = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0));
+  const to = new Date(Date.UTC(year, month, 0, 23, 59, 59)); // last second of month
+  return {
+    from: from.toISOString().replace(/\.\d{3}Z$/, "Z"),
+    to: to.toISOString().replace(/\.\d{3}Z$/, "Z"),
+  };
+}
+
+/**
+ * Last 12 calendar months ending at the current UTC month (inclusive),
+ * even when the current month still has few/zero commits.
+ * Counts commits only (not issues/PRs/reviews/repo creations).
+ */
+async function fetchCommitMonths() {
+  const now = new Date();
+  const endYear = now.getUTCFullYear();
+  const endMonth = now.getUTCMonth() + 1; // 1-12
+
+  const months = [];
+  for (let i = 11; i >= 0; i--) {
+    const { year, month } = shiftMonth(endYear, endMonth, i);
+    const { from, to } = monthBoundsUTC(year, month);
+    const data = await graphql(
+      `query($login:String!,$from:DateTime!,$to:DateTime!){
+        user(login:$login){
+          contributionsCollection(from:$from, to:$to){
+            totalCommitContributions
+          }
+        }
+      }`,
+      { login, from, to },
+    );
+    const count =
+      data.user.contributionsCollection.totalCommitContributions ?? 0;
+    months.push({
+      key: `${year}-${String(month).padStart(2, "0")}`,
+      label: MONTH_LABELS[month - 1],
+      count,
+    });
+  }
+
+  const totalCommits = months.reduce((a, m) => a + m.count, 0);
+  return { totalCommits, months };
+}
+
+async function fetchContributionTotal() {
   const data = await graphql(
     `query($login:String!){
       user(login:$login){
         contributionsCollection{
-          contributionCalendar{
-            totalContributions
-            weeks{ contributionDays{ date contributionCount } }
-          }
+          contributionCalendar{ totalContributions }
         }
       }
     }`,
     { login },
   );
-  const cal = data.user.contributionsCollection.contributionCalendar;
-  const days = cal.weeks.flatMap((w) => w.contributionDays);
-
-  // Last 12 calendar months ending at the latest day in the contribution grid.
-  const lastDate = days[days.length - 1].date; // YYYY-MM-DD
-  const end = new Date(`${lastDate}T00:00:00Z`);
-  const months = [];
-  for (let i = 11; i >= 0; i--) {
-    const d = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() - i, 1));
-    const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-    const sum = days
-      .filter((x) => x.date.startsWith(key))
-      .reduce((a, x) => a + x.contributionCount, 0);
-    months.push({ key, label: MONTH_LABELS[d.getUTCMonth()], count: sum });
-  }
-
-  return { total: cal.totalContributions, months, days };
+  return data.user.contributionsCollection.contributionCalendar.totalContributions;
 }
 
 async function fetchUserStats() {
@@ -111,18 +162,10 @@ async function fetchTopLanguages() {
       pct: Math.round((100 * bytes) / totalBytes),
     }))
     .sort((a, b) => b.bytes - a.bytes)
-    .slice(0, 4)
-    .map((x, i, arr) => {
-      // Fix rounding so top entries sum close to 100 when only a few langs
-      if (i === arr.length - 1 && arr.length > 0) {
-        const others = arr.slice(0, -1).reduce((s, y) => s + y.pct, 0);
-        // keep displayed pct as-is; no forced adjust needed for top-4 of many
-      }
-      return x;
-    });
+    .slice(0, 4);
 }
 
-function renderActivity({ total, months }) {
+function renderActivity({ totalCommits, months }) {
   const max = Math.max(1, ...months.map((m) => m.count));
   const barMaxH = 90;
   const baseY = 180;
@@ -147,7 +190,7 @@ function renderActivity({ total, months }) {
     })
     .join("\n");
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-label="Contribution activity">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-label="Commit activity">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0B0B0F"/>
@@ -159,8 +202,8 @@ function renderActivity({ total, months }) {
     </linearGradient>
   </defs>
   <rect width="900" height="220" rx="12" fill="url(#bg)" stroke="#8B5CF6" stroke-opacity="0.35"/>
-  <text x="28" y="40" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="700">Contribution activity</text>
-  <text x="28" y="62" fill="#8B5CF6" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12">Last 12 months | ${total} contributions total | source: GitHub API</text>
+  <text x="28" y="40" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="700">Commit activity</text>
+  <text x="28" y="62" fill="#8B5CF6" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12">Last 12 months | ${totalCommits} commits total | source: GitHub API</text>
 
   <line x1="48" y1="180" x2="852" y2="180" stroke="#8B5CF6" stroke-opacity="0.25" stroke-width="1"/>
 
@@ -228,15 +271,16 @@ ${rows}
 `;
 }
 
-const contrib = await fetchContributionMonths();
+const commitActivity = await fetchCommitMonths();
+const totalContributions = await fetchContributionTotal();
 const user = await fetchUserStats();
 const langs = await fetchTopLanguages();
 
 mkdirSync(assetsDir, { recursive: true });
 
-const activity = renderActivity(contrib);
+const activity = renderActivity(commitActivity);
 const stats = renderStats({
-  totalContributions: contrib.total,
+  totalContributions,
   publicRepos: user.publicRepos,
   followers: user.followers,
 });
@@ -246,13 +290,16 @@ writeFileSync(join(assetsDir, "activity.svg"), activity, "utf8");
 writeFileSync(join(assetsDir, "stats.svg"), stats, "utf8");
 writeFileSync(join(assetsDir, "languages.svg"), languages, "utf8");
 
-const nov = contrib.months.find((m) => m.label === "Nov");
+const currentKey = `${new Date().getUTCFullYear()}-${String(new Date().getUTCMonth() + 1).padStart(2, "0")}`;
+const current = commitActivity.months.find((m) => m.key === currentKey);
+
 console.log(
   JSON.stringify(
     {
-      totalContributions: contrib.total,
-      novemberContributions: nov?.count ?? null,
-      months: contrib.months,
+      totalCommits: commitActivity.totalCommits,
+      totalContributions,
+      currentMonth: current ?? null,
+      months: commitActivity.months,
       publicRepos: user.publicRepos,
       followers: user.followers,
       languages: langs,

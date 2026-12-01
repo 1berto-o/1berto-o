@@ -31,28 +31,9 @@
 
   <img
     src="./assets/activity.svg"
-    alt="Contribution activity of 1berto-o"
+    alt="Commit activity of 1berto-o"
     width="100%"
   />
-
-  <br />
-
-  <!-- Contribution snake — Platane/snk via GitHub Actions → branch `output` -->
-  <picture>
-    <source
-      media="(prefers-color-scheme: dark)"
-      srcset="https://raw.githubusercontent.com/1berto-o/1berto-o/output/github-contribution-grid-snake-dark.svg"
-    />
-    <source
-      media="(prefers-color-scheme: light)"
-      srcset="https://raw.githubusercontent.com/1berto-o/1berto-o/output/github-contribution-grid-snake.svg"
-    />
-    <img
-      alt="GitHub contribution snake animation"
-      src="https://raw.githubusercontent.com/1berto-o/1berto-o/output/github-contribution-grid-snake.svg"
-      width="100%"
-    />
-  </picture>
 
 </div>
 
