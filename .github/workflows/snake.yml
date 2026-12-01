@@ -25,10 +25,26 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${SNAKE_TOKEN}" ]; then
-            echo "::error::SNAKE_TOKEN secret is missing. Create a classic PAT for 1berto-o (repo + read:user) and store it as SNAKE_TOKEN so the snake calendar matches the signed-in profile GraphQL view."
+            echo "::error::SNAKE_TOKEN secret is missing. Create a classic PAT owned by 1berto-o with scopes repo + read:user and store it as SNAKE_TOKEN so contributionCalendar matches the signed-in profile (including private contributions when enabled)."
             exit 1
           fi
-          echo "SNAKE_TOKEN is present"
+
+          # Probe token identity/scopes without printing the secret
+          headers="$(curl -sI -H "Authorization: Bearer ${SNAKE_TOKEN}" -H "User-Agent: snake-audit" https://api.github.com/user)"
+          echo "$headers" | tr -d '\r' | grep -iE '^(HTTP/|x-oauth-scopes:|x-accepted)' || true
+          scopes="$(echo "$headers" | tr -d '\r' | awk -F': ' 'tolower($1)=="x-oauth-scopes"{print tolower($2)}')"
+          if [ -n "$scopes" ]; then
+            echo "SNAKE_TOKEN oauth scopes: ${scopes}"
+            case ",${scopes}," in
+              *,read:user,*|*,user,*) ;;
+              *)
+                echo "::warning::SNAKE_TOKEN has no read:user/user scope. Private contributions included on the profile may be missing from the snake calendar. Recreate the classic PAT with repo + read:user."
+                ;;
+            esac
+          else
+            # Fine-grained PATs do not expose X-OAuth-Scopes; still usable if granted to this user.
+            echo "SNAKE_TOKEN present (no classic oauth scope header; fine-grained PAT or App token)."
+          fi
 
       - name: Generate snake animation from contribution grid
         uses: Platane/snk/svg-only@v3
@@ -91,8 +107,16 @@ jobs:
 
           query = """
           query($login: String!) {
+            viewer { login }
             user(login: $login) {
               contributionsCollection {
+                restrictedContributionsCount
+                hasAnyRestrictedContributions
+                totalCommitContributions
+                totalIssueContributions
+                totalPullRequestContributions
+                totalPullRequestReviewContributions
+                totalRepositoryContributions
                 contributionCalendar {
                   totalContributions
                   weeks {
@@ -121,8 +145,10 @@ jobs:
               text=True,
           )
           data = json.loads(raw)
-          weeks = data["data"]["user"]["contributionsCollection"]["contributionCalendar"]["weeks"]
-          total = data["data"]["user"]["contributionsCollection"]["contributionCalendar"]["totalContributions"]
+          viewer = data["data"]["viewer"]["login"]
+          coll = data["data"]["user"]["contributionsCollection"]
+          weeks = coll["contributionCalendar"]["weeks"]
+          total = coll["contributionCalendar"]["totalContributions"]
           level_map = {
               "NONE": 0,
               "FIRST_QUARTILE": 1,
@@ -130,6 +156,19 @@ jobs:
               "THIRD_QUARTILE": 3,
               "FOURTH_QUARTILE": 4,
           }
+
+          print(f"viewer={viewer} target={owner}")
+          print(
+              "categories commits={totalCommitContributions} issues={totalIssueContributions} "
+              "prs={totalPullRequestContributions} reviews={totalPullRequestReviewContributions} "
+              "repos={totalRepositoryContributions} restricted={restrictedContributionsCount} "
+              "hasRestricted={hasAnyRestrictedContributions}".format(**coll)
+          )
+          if viewer != owner:
+              print(
+                  f"::warning::SNAKE_TOKEN viewer '{viewer}' != '{owner}'. "
+                  "Calendar may omit private contributions the profile owner sees when signed in."
+              )
 
           api = {}
           for x, week in enumerate(weeks):
