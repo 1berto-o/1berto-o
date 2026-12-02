@@ -59,21 +59,75 @@ jobs:
             fi
           done
 
-          # activity.svg must include the current UTC month label (e.g. Dec)
-          current_label="$(node -e 'console.log(["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"][new Date().getUTCMonth()])')"
-          labels="$(grep -oE '>(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)<' assets/activity.svg | tr -d '<>')"
-          echo "Month labels in activity.svg:"
-          echo "$labels"
-          last_label="$(echo "$labels" | tail -n1)"
-          if [[ "$last_label" != "$current_label" ]]; then
-            echo "::error::activity.svg last month is '$last_label' but current UTC month is '$current_label'"
-            exit 1
-          fi
-          label_count="$(echo "$labels" | grep -c . || true)"
-          if [[ "$label_count" -ne 12 ]]; then
-            echo "::error::Expected 12 month labels, found $label_count"
-            exit 1
-          fi
+          # Independent audit: monthly bars must equal the sum of the official
+          # daily contributionCalendar (all categories, counted once by GitHub).
+          python3 - <<'PY'
+          import json, re, subprocess, sys
+          from datetime import datetime, timezone
+
+          login = __import__("os").environ["GITHUB_USER"]
+          MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
+
+          raw = subprocess.check_output([
+              "gh", "api", "graphql",
+              "-f", "query=query($login:String!){user(login:$login){contributionsCollection{"
+                    "contributionCalendar{totalContributions weeks{contributionDays{date contributionCount}}}}}}",
+              "-f", f"login={login}",
+          ], text=True)
+          cal = json.loads(raw)["data"]["user"]["contributionsCollection"]["contributionCalendar"]
+          days = [d for w in cal["weeks"] for d in w["contributionDays"]]
+          by_month = {}
+          for d in days:
+              by_month[d["date"][:7]] = by_month.get(d["date"][:7], 0) + d["contributionCount"]
+
+          now = datetime.now(timezone.utc)
+          expected = []
+          for i in range(11, -1, -1):
+              idx = now.year * 12 + (now.month - 1) - i
+              y, m = idx // 12, idx % 12 + 1
+              expected.append((f"{y}-{m:02d}", MONTHS[m - 1]))
+
+          first_needed = expected[0][0] + "-01"
+          if days[0]["date"] > first_needed:
+              print(f"::error::Calendar starts {days[0]['date']}, after first chart month {first_needed}")
+              sys.exit(1)
+
+          svg = open("assets/activity.svg", encoding="utf-8").read()
+          bars = []
+          for m in re.finditer(r'<text x="(\d+)" y="198"[^>]*>([A-Za-z]+)</text>', svg):
+              chunk = svg[max(0, m.start() - 250):m.start()]
+              nums = re.findall(r'text-anchor="middle">(\d+)</text>', chunk)
+              # a count belongs to this label only if it sits at the same x center
+              own = [n for n in re.findall(r'<text x="(\d+)" y="\d+"[^>]*text-anchor="middle">(\d+)</text>', chunk)
+                     if n[0] == m.group(1)]
+              bars.append((m.group(2), int(own[-1][1]) if own else 0))
+
+          header = re.search(r"(\d+) contributions total", svg)
+          header_total = int(header.group(1)) if header else None
+
+          print(f"{'month':8} {'API(daily sum)':>15} {'SVG':>6}  status")
+          errors = []
+          if [b[0] for b in bars] != [e[1] for e in expected]:
+              errors.append(f"labels {[b[0] for b in bars]} != expected {[e[1] for e in expected]}")
+          for (key, label), (svg_label, svg_val) in zip(expected, bars):
+              api_val = by_month.get(key, 0)
+              ok = api_val == svg_val and svg_label == label
+              print(f"{key:8} {api_val:>15} {svg_val:>6}  {'OK' if ok else 'MISMATCH'}")
+              if not ok:
+                  errors.append(f"{key}: API={api_val} SVG={svg_val}")
+          api_sum = sum(by_month.get(k, 0) for k, _ in expected)
+          print(f"sum(API months)={api_sum} header={header_total} calendar_total={cal['totalContributions']}")
+          if header_total != api_sum:
+              errors.append(f"header total {header_total} != API monthly sum {api_sum}")
+          cur = expected[-1][0]
+          cur_days = [(d["date"], d["contributionCount"]) for d in days if d["date"].startswith(cur) and d["contributionCount"]]
+          print(f"current month {cur} active days: {cur_days}")
+          if errors:
+              for e in errors:
+                  print("::error::" + e)
+              sys.exit(1)
+          print("activity.svg monthly values match the official contribution calendar (100%)")
+          PY
 
           api_contrib_total=$(
             gh api graphql -f query='
@@ -86,67 +140,14 @@ jobs:
               }' -f login="$GITHUB_USER" \
               --jq '.data.user.contributionsCollection.contributionCalendar.totalContributions'
           )
-
-          # Sum commits for the current UTC month via the same source as the generator
-          read -r api_month_from api_month_to < <(node -e '
-            const now = new Date();
-            const y = now.getUTCFullYear();
-            const m = now.getUTCMonth();
-            const from = new Date(Date.UTC(y, m, 1, 0, 0, 0)).toISOString().replace(/\.\d{3}Z$/, "Z");
-            const to = new Date(Date.UTC(y, m + 1, 0, 23, 59, 59)).toISOString().replace(/\.\d{3}Z$/, "Z");
-            console.log(from, to);
-          ')
-
-          api_month_commits=$(
-            gh api graphql -f query='
-              query($login:String!,$from:DateTime!,$to:DateTime!){
-                user(login:$login){
-                  contributionsCollection(from:$from, to:$to){
-                    totalCommitContributions
-                  }
-                }
-              }' -f login="$GITHUB_USER" -f from="$api_month_from" -f to="$api_month_to" \
-              --jq '.data.user.contributionsCollection.totalCommitContributions'
-          )
-
           card_total=$(grep -oE '>[0-9]+</text>' assets/stats.svg | head -n1 | tr -dc '0-9')
-          activity_total=$(grep -oE '[0-9]+ commits total' assets/activity.svg | head -n1 | tr -dc '0-9')
-
-          # Value printed above the last (current) month bar, if any commits
-          current_bar_value="$(
-            python3 - <<'PY'
-          import re
-          svg = open("assets/activity.svg", encoding="utf-8").read()
-          # last month label block: optional count text then label
-          labels = list(re.finditer(r">(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)<", svg))
-          if not labels:
-              print("")
-              raise SystemExit
-          last = labels[-1]
-          chunk = svg[max(0, last.start() - 220) : last.start()]
-          nums = re.findall(r'text-anchor="middle">(\d+)</text>', chunk)
-          print(nums[-1] if nums else "0")
-          PY
-          )"
-
           echo "GraphQL contributions=$api_contrib_total stats.svg=$card_total"
-          echo "activity.svg commits total=$activity_total"
-          echo "current UTC month commits: API=$api_month_commits SVG_bar=$current_bar_value"
-
           if [[ -z "$api_contrib_total" || "$api_contrib_total" -le 0 ]]; then
             echo "::error::GraphQL returned invalid contribution total"
             exit 1
           fi
           if [[ "$card_total" != "$api_contrib_total" ]]; then
             echo "::error::stats.svg total ($card_total) != GraphQL contributions ($api_contrib_total)"
-            exit 1
-          fi
-          if [[ -z "$activity_total" ]]; then
-            echo "::error::activity.svg missing commits total"
-            exit 1
-          fi
-          if [[ "$current_bar_value" != "$api_month_commits" ]]; then
-            echo "::error::Current month bar ($current_bar_value) != API commits ($api_month_commits)"
             exit 1
           fi
 

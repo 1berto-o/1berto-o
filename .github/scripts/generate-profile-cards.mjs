@@ -2,7 +2,8 @@
 /**
  * Regenerates assets/{activity,stats,languages}.svg from the GitHub API.
  *
- * activity.svg  → monthly commit counts (last 12 calendar months through today UTC)
+ * activity.svg  → monthly contribution totals (contributionCalendar.totalContributions,
+ *                 last 12 calendar months through the current UTC month)
  * stats.svg     → contribution calendar total + public repos + followers
  * languages.svg → language bytes across owned public non-fork repos
  */
@@ -84,10 +85,13 @@ function monthBoundsUTC(year, month /* 1-12 */) {
 
 /**
  * Last 12 calendar months ending at the current UTC month (inclusive),
- * even when the current month still has few/zero commits.
- * Counts commits only (not issues/PRs/reviews/repo creations).
+ * even when the current month still has few/zero contributions.
+ *
+ * Each month uses the official `contributionCalendar.totalContributions`
+ * (all categories GitHub counts: commits, PRs, issues, reviews, repos, ...).
+ * Categories are never summed manually, so nothing is counted twice.
  */
-async function fetchCommitMonths() {
+async function fetchContributionMonths() {
   const now = new Date();
   const endYear = now.getUTCFullYear();
   const endMonth = now.getUTCMonth() + 1; // 1-12
@@ -100,14 +104,14 @@ async function fetchCommitMonths() {
       `query($login:String!,$from:DateTime!,$to:DateTime!){
         user(login:$login){
           contributionsCollection(from:$from, to:$to){
-            totalCommitContributions
+            contributionCalendar{ totalContributions }
           }
         }
       }`,
       { login, from, to },
     );
     const count =
-      data.user.contributionsCollection.totalCommitContributions ?? 0;
+      data.user.contributionsCollection.contributionCalendar.totalContributions ?? 0;
     months.push({
       key: `${year}-${String(month).padStart(2, "0")}`,
       label: MONTH_LABELS[month - 1],
@@ -115,8 +119,8 @@ async function fetchCommitMonths() {
     });
   }
 
-  const totalCommits = months.reduce((a, m) => a + m.count, 0);
-  return { totalCommits, months };
+  const totalMonths = months.reduce((a, m) => a + m.count, 0);
+  return { totalMonths, months };
 }
 
 async function fetchContributionTotal() {
@@ -165,7 +169,7 @@ async function fetchTopLanguages() {
     .slice(0, 4);
 }
 
-function renderActivity({ totalCommits, months }) {
+function renderActivity({ totalMonths, months }) {
   const max = Math.max(1, ...months.map((m) => m.count));
   const barMaxH = 90;
   const baseY = 180;
@@ -190,7 +194,7 @@ function renderActivity({ totalCommits, months }) {
     })
     .join("\n");
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-label="Commit activity">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220" role="img" aria-label="Contribution activity">
   <defs>
     <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0B0B0F"/>
@@ -202,8 +206,8 @@ function renderActivity({ totalCommits, months }) {
     </linearGradient>
   </defs>
   <rect width="900" height="220" rx="12" fill="url(#bg)" stroke="#8B5CF6" stroke-opacity="0.35"/>
-  <text x="28" y="40" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="700">Commit activity</text>
-  <text x="28" y="62" fill="#8B5CF6" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12">Last 12 months | ${totalCommits} commits total | source: GitHub API</text>
+  <text x="28" y="40" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="700">Contribution activity</text>
+  <text x="28" y="62" fill="#8B5CF6" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12">Last 12 months | ${totalMonths} contributions total | source: GitHub API</text>
 
   <line x1="48" y1="180" x2="852" y2="180" stroke="#8B5CF6" stroke-opacity="0.25" stroke-width="1"/>
 
@@ -271,7 +275,7 @@ ${rows}
 `;
 }
 
-const commitActivity = await fetchCommitMonths();
+const commitActivity = await fetchContributionMonths();
 const totalContributions = await fetchContributionTotal();
 const user = await fetchUserStats();
 const langs = await fetchTopLanguages();
@@ -296,7 +300,7 @@ const current = commitActivity.months.find((m) => m.key === currentKey);
 console.log(
   JSON.stringify(
     {
-      totalCommits: commitActivity.totalCommits,
+      totalContributionsLast12Months: commitActivity.totalMonths,
       totalContributions,
       currentMonth: current ?? null,
       months: commitActivity.months,

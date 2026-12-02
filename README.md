@@ -31,7 +31,7 @@
 
   <img
     src="./assets/activity.svg"
-    alt="Commit activity of 1berto-o"
+    alt="Contribution activity of 1berto-o"
     width="100%"
   />
 
