@@ -10,14 +10,14 @@
   <text x="28" y="60" fill="#8B5CF6" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12">Primary language across repos · GitHub API</text>
 
   <text x="28" y="92" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="13">TypeScript</text>
-  <text x="392" y="92" fill="#FFFFFF" fill-opacity="0.7" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12" text-anchor="end">75%</text>
+  <text x="392" y="92" fill="#FFFFFF" fill-opacity="0.7" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12" text-anchor="end">74%</text>
   <rect x="28" y="100" width="364" height="8" rx="4" fill="#2E1065"/>
-  <rect x="28" y="100" width="273" height="8" rx="4" fill="#8B5CF6"/>
+  <rect x="28" y="100" width="269" height="8" rx="4" fill="#8B5CF6"/>
 
   <text x="28" y="128" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="13">Python</text>
-  <text x="392" y="128" fill="#FFFFFF" fill-opacity="0.7" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12" text-anchor="end">15%</text>
+  <text x="392" y="128" fill="#FFFFFF" fill-opacity="0.7" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12" text-anchor="end">16%</text>
   <rect x="28" y="136" width="364" height="8" rx="4" fill="#2E1065"/>
-  <rect x="28" y="136" width="55" height="8" rx="4" fill="#7C3AED"/>
+  <rect x="28" y="136" width="58" height="8" rx="4" fill="#7C3AED"/>
 
   <text x="28" y="164" fill="#FFFFFF" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="13">JavaScript</text>
   <text x="392" y="164" fill="#FFFFFF" fill-opacity="0.7" font-family="Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="12" text-anchor="end">6%</text>
